@@ -42,3 +42,4 @@ jobs:
       run: |
         python src/train.py --version 1 --model_preset tiny --epochs 1 --exp_name ci-test-v1
         python src/train.py --version 2 --model_preset tiny --epochs 1 --exp_name ci-test-v2
+
