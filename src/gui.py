@@ -324,7 +324,7 @@ class SQL_SLM_GUI:
 
         desc = tk.Label(
             frame,
-            text="Synthesizes realistic multi-domain relational schemas (e-commerce, SaaS, healthcare, finance) and SQL queries with canonical slot substitution (<T1>, <A1>, <T1_C1>) and schema conditioning prefix for v2.",
+            text="Collects open-source SQL queries and schemas from GitHub and GitLab repositories under verified permissive licenses, and augments with synthetic relational schemas (e-commerce, SaaS, healthcare, finance) with canonical slot substitution (<T1>, <A1>, <T1_C1>) and schema conditioning prefix.",
             font=("Segoe UI", 10),
             bg=self.colors["bg_dark"],
             fg=self.colors["text_muted"],
@@ -336,26 +336,51 @@ class SQL_SLM_GUI:
         card = tk.Frame(frame, bg=self.colors["bg_side"], padx=15, pady=15)
         card.pack(fill=tk.X, pady=(0, 15))
 
-        tk.Label(card, text="Sample Count:", font=("Segoe UI", 9, "bold"), bg=self.colors["bg_side"], fg=self.colors["accent"]).grid(row=0, column=0, sticky="w", pady=3)
+        # Row 0: Data Sources
+        tk.Label(card, text="Data Sources:", font=("Segoe UI", 9, "bold"), bg=self.colors["bg_side"], fg=self.colors["accent"]).grid(row=0, column=0, sticky="w", pady=3)
+        sources_frame = tk.Frame(card, bg=self.colors["bg_side"])
+        sources_frame.grid(row=0, column=1, columnspan=2, sticky="w", pady=3)
+
+        self.src_github_var = tk.BooleanVar(value=True)
+        self.src_gitlab_var = tk.BooleanVar(value=True)
+        self.src_synthetic_var = tk.BooleanVar(value=True)
+
+        ttk.Checkbutton(sources_frame, text="GitHub", variable=self.src_github_var).pack(side=tk.LEFT, padx=(0, 15))
+        ttk.Checkbutton(sources_frame, text="GitLab", variable=self.src_gitlab_var).pack(side=tk.LEFT, padx=(0, 15))
+        ttk.Checkbutton(sources_frame, text="Synthetic Generator", variable=self.src_synthetic_var).pack(side=tk.LEFT)
+
+        # Row 1: Mode & Limit
+        tk.Label(card, text="Collection Mode:", font=("Segoe UI", 9), bg=self.colors["bg_side"], fg=self.colors["text"]).grid(row=1, column=0, sticky="w", pady=6)
+        self.ds_mode = ttk.Combobox(card, values=["curated", "search", "all", "synthetic"], width=15, state="readonly")
+        self.ds_mode.current(0)
+        self.ds_mode.grid(row=1, column=1, sticky="w", padx=(0, 15), pady=6)
+
+        tk.Label(card, text="Limit / Sample Count:", font=("Segoe UI", 9), bg=self.colors["bg_side"], fg=self.colors["text"]).grid(row=1, column=2, sticky="w", pady=6)
         self.ds_count_entry = tk.Entry(card, bg=self.colors["bg_card"], fg=self.colors["text"], insertbackground=self.colors["text"], bd=0, width=12)
         self.ds_count_entry.insert(0, "5000")
-        self.ds_count_entry.grid(row=1, column=0, sticky="w", padx=(0, 15), pady=(0, 10))
+        self.ds_count_entry.grid(row=1, column=3, sticky="w", pady=6)
 
-        tk.Label(card, text="Corpus Output Path:", font=("Segoe UI", 9), bg=self.colors["bg_side"], fg=self.colors["text_muted"]).grid(row=0, column=1, sticky="w", pady=3)
-        self.ds_out_entry = tk.Entry(card, bg=self.colors["bg_card"], fg=self.colors["text"], insertbackground=self.colors["text"], bd=0, width=30)
+        # Row 2: Output Path & Schema Prefix
+        tk.Label(card, text="Output File Path:", font=("Segoe UI", 9), bg=self.colors["bg_side"], fg=self.colors["text"]).grid(row=2, column=0, sticky="w", pady=6)
+        self.ds_out_entry = tk.Entry(card, bg=self.colors["bg_card"], fg=self.colors["text"], insertbackground=self.colors["text"], bd=0, width=28)
         self.ds_out_entry.insert(0, "data/sql_schema_corpus.txt")
-        self.ds_out_entry.grid(row=1, column=1, sticky="w", padx=(0, 15), pady=(0, 10))
+        self.ds_out_entry.grid(row=2, column=1, sticky="w", padx=(0, 15), pady=6)
 
         self.ds_schema_prefix_val = tk.BooleanVar(value=True)
-        chk = ttk.Checkbutton(card, text="Include [SCHEMA] Context Prefix (for v2)", variable=self.ds_schema_prefix_val, style="TCheckbutton")
-        chk.grid(row=1, column=2, sticky="w", pady=(0, 10))
+        chk = ttk.Checkbutton(card, text="Include [SCHEMA] Prefix (v2)", variable=self.ds_schema_prefix_val, style="TCheckbutton")
+        chk.grid(row=2, column=2, columnspan=2, sticky="w", pady=6)
+
+        # Row 3: Optional GitHub Token
+        tk.Label(card, text="GitHub Token (Optional):", font=("Segoe UI", 9), bg=self.colors["bg_side"], fg=self.colors["text_muted"]).grid(row=3, column=0, sticky="w", pady=6)
+        self.ds_token_entry = tk.Entry(card, bg=self.colors["bg_card"], fg=self.colors["text"], insertbackground=self.colors["text"], bd=0, width=28, show="*")
+        self.ds_token_entry.grid(row=3, column=1, sticky="w", padx=(0, 15), pady=6)
 
         btn_row = tk.Frame(frame, bg=self.colors["bg_dark"])
         btn_row.pack(fill=tk.X, pady=(0, 10))
 
         self.btn_run_ds = tk.Button(
             btn_row,
-            text="⚡ Generate Synthetic Corpus",
+            text="⚡ Build SQL Dataset (GitHub + GitLab + Synth)",
             font=("Segoe UI", 10, "bold"),
             bg=self.colors["accent"],
             fg="#ffffff",
@@ -371,21 +396,36 @@ class SQL_SLM_GUI:
         self.create_terminal_log(frame)
 
     def run_dataset_generation(self):
+        mode = self.ds_mode.get().strip() or "curated"
         count = self.ds_count_entry.get().strip() or "5000"
         output_path = self.ds_out_entry.get().strip() or "data/sql_schema_corpus.txt"
         include_schema = self.ds_schema_prefix_val.get()
+        token = self.ds_token_entry.get().strip() if hasattr(self, "ds_token_entry") else ""
+
+        selected_sources = []
+        if hasattr(self, "src_github_var") and self.src_github_var.get():
+            selected_sources.append("github")
+        if hasattr(self, "src_gitlab_var") and self.src_gitlab_var.get():
+            selected_sources.append("gitlab")
+        if hasattr(self, "src_synthetic_var") and self.src_synthetic_var.get():
+            selected_sources.append("synthetic")
 
         cmd = [
             sys.executable,
             str(Path(src_dir) / "dataset_collector.py"),
-            "--mode", "synthetic",
+            "--mode", mode,
             "--limit", count,
             "--output", output_path
         ]
         if include_schema:
             cmd.append("--schema_prefix")
+        if token:
+            cmd.extend(["--token", token])
+        if selected_sources:
+            cmd.append("--sources")
+            cmd.extend(selected_sources)
 
-        self.execute_command(cmd, "Generating Synthetic SQL Dataset")
+        self.execute_command(cmd, "Building SQL Dataset")
 
     # ----------------------------------------------------
     # TAB 2: TOKENIZER & CANONICALIZER PLAYGROUND

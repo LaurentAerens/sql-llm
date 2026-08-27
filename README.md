@@ -17,7 +17,7 @@ For complete architectural details, formulas, and comparison matrices, see [ARCH
 
 ## 🚀 Key Features
 
-* **Interactive GUI Control Center (`src/gui.py`):** Full-featured dark-theme desktop studio with synthetic dataset generator, token diagnostics, schema inspector, training dashboard, autocomplete playground, and benchmark viewer.
+* **Interactive GUI Control Center (`src/gui.py`):** Full-featured dark-theme desktop studio with multi-source dataset scraper (GitHub, GitLab, Synthetic), token diagnostics, schema inspector, training dashboard, autocomplete playground, and benchmark viewer.
 * **Identifier Canonicalization:** Transforms schema-specific names into universal slot tokens (`<T1>`, `<A1>`, `<T1_C1>`), enabling a ~380k parameter model to generalize to any schema.
 * **Schema Conditioning (v2):** Connects to live SQLite databases or parses DDL to supply schema context, guaranteeing accurate foreign key joins and column predictions.
 * **Single-Token KV Caching:** Sub-millisecond CPU autocompletions for inline ghost-text in code editors.
@@ -43,13 +43,13 @@ py -3 -m pip install -r requirements.txt
 py -3 src/gui.py
 ```
 
-### 1. Generate Synthetic Corpus
+### 1. Collect Dataset & Generate Synthetic Corpus
 ```bash
-# Generate standalone corpus for v1
-py -3 src/dataset_collector.py --mode synthetic --limit 5000 --output data/sql_corpus.txt
+# Scrape GitHub + GitLab curated repos and generate synthetic corpus for v1
+py -3 src/dataset_collector.py --mode curated --limit 5000 --sources github gitlab synthetic --output data/sql_corpus.txt
 
 # Generate schema-conditioned corpus for v2
-py -3 src/dataset_collector.py --mode synthetic --limit 5000 --schema_prefix --output data/sql_schema_corpus.txt
+py -3 src/dataset_collector.py --mode curated --limit 5000 --schema_prefix --sources github gitlab synthetic --output data/sql_schema_corpus.txt
 ```
 
 ### 2. Train the Model
