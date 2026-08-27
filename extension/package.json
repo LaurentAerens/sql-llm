@@ -1,0 +1,73 @@
+{
+  "name": "sql-intellisense-slm",
+  "displayName": "SQL IntelliSense SLM",
+  "description": "Ultra-lightweight local Small Language Model (SLM) inline autocomplete and IntelliSense for SQL with identifier canonicalization and schema conditioning",
+  "version": "0.1.0",
+  "publisher": "LaurentAerens",
+  "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LaurentAerens/slm-studio"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "keywords": [
+    "sql",
+    "sqlite",
+    "postgres",
+    "mysql",
+    "slm",
+    "intellisense",
+    "autocomplete",
+    "copilot",
+    "code-completion",
+    "transformer",
+    "pytorch"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Machine Learning",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:sql"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "sql-slm.restartDaemon",
+        "title": "SQL IntelliSense SLM: Restart Daemon"
+      }
+    ],
+    "configuration": {
+      "title": "SQL IntelliSense SLM",
+      "properties": {
+        "sql-slm.pythonPath": {
+          "type": "string",
+          "default": "python",
+          "description": "Path to the Python interpreter with PyTorch installed."
+        },
+        "sql-slm.modelPath": {
+          "type": "string",
+          "default": "checkpoints/SQL-v2.0/sql_slm_best.pt",
+          "description": "Path or filename of the model checkpoint (.pt)."
+        },
+        "sql-slm.dbPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to active SQLite database file (.db/.sqlite) for schema-conditioned completions."
+        },
+        "sql-slm.maxTokens": {
+          "type": "integer",
+          "default": 40,
+          "minimum": 8,
+          "maximum": 256,
+          "description": "Maximum number of autocompleted tokens to generate per completion request."
+        }
+      }
+    }
+  }
+}
+

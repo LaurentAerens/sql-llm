@@ -1,0 +1,44 @@
+# Local settings and secrets
+settings.local
+.env
+*.log
+training_queue.json
+
+# Training data corpus and caches (preserve .gitkeep)
+data/*
+!data/*.md
+!data/.gitkeep
+!data/experiment_loss_comparison.png
+
+# Model checkpoints (preserve .gitkeep)
+checkpoints/*
+!checkpoints/.gitkeep
+older-models/
+*.pt
+*.pth
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# VS Code / Node / extension build artifacts
+.vscode/
+extension/out/
+extension/node_modules/
+extension/.vscode-test/
+extension/checkpoints/
+node_modules/
+*.vsix
+
+# Temporary databases
+*.db
+*.sqlite
+*.sqlite3
+
+# OS artifacts
+.DS_Store
+Thumbs.db

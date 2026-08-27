@@ -1,0 +1,6 @@
+# Optional GitHub Token for dataset scraping
+GITHUB_TOKEN=your_token_here
+
+# Default SQLite Database for schema-aware autocompletion (v2)
+DEFAULT_SQLITE_DB=
+
