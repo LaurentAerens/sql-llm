@@ -1,6 +1,7 @@
 import random
-from typing import List, Dict, Tuple, Optional
+from typing import List, Dict, Tuple, Optional, Union
 from dataclasses import dataclass
+
 
 from schema_engine import DBSchema, TableSchema, ColumnSchema, ForeignKeySchema
 from tokenizer import SQLTokenizer
@@ -311,18 +312,25 @@ class SQLSyntheticGenerator:
     @classmethod
     def generate_corpus(
         cls,
+        count: Optional[int] = None,
         num_samples: int = 5000,
-        include_schema_prefix: bool = False
-    ) -> List[str]:
+        seed: Optional[int] = None,
+        include_schema_prefix: bool = False,
+        as_string: bool = True,
+    ) -> Union[str, List[str]]:
         """
         Generates a training dataset of canonicalized SQL queries.
-        If include_schema_prefix is True (for v2), each line starts with [SCHEMA] ... [/SCHEMA].
+        If include_schema_prefix is True (for v2), each sample starts with [SCHEMA] ... [/SCHEMA].
         """
+        if seed is not None:
+            random.seed(seed)
+
+        target_count = count if count is not None else num_samples
         schemas = cls.get_all_schemas()
         tokenizer = SQLTokenizer()
         corpus = []
 
-        for _ in range(num_samples):
+        for _ in range(target_count):
             schema = random.choice(schemas)
             raw_query = cls.generate_query_for_schema(schema)
 
@@ -336,20 +344,39 @@ class SQLSyntheticGenerator:
 
             corpus.append(sample)
 
+        if as_string:
+            return "\n\n".join(corpus)
         return corpus
 
 
+def main():
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="SQL Synthetic Corpus Generator")
+    parser.add_argument("--count", type=int, default=5000, help="Number of queries to generate")
+    parser.add_argument("--seed", type=int, default=None, help="Random seed for reproducibility")
+    parser.add_argument("--schema_prefix", action="store_true", help="Include [SCHEMA] prefix for v2 training")
+    parser.add_argument("--output", type=str, default=None, help="Output file path")
+    args = parser.parse_args()
+
+    corpus_text = SQLSyntheticGenerator.generate_corpus(
+        count=args.count,
+        seed=args.seed,
+        include_schema_prefix=args.schema_prefix,
+        as_string=True,
+    )
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write(corpus_text)
+        print(f"[OK] Saved {args.count:,} synthetic samples to: {out_path}")
+    else:
+        print(corpus_text[:500])
+
+
 if __name__ == "__main__":
-    generator = SQLSyntheticGenerator()
-    schemas = generator.get_all_schemas()
-    print(f"Loaded {len(schemas)} realistic database schemas.")
+    main()
 
-    print("\n--- Sample Generated Queries (v1 Standalone) ---")
-    v1_samples = generator.generate_corpus(num_samples=3, include_schema_prefix=False)
-    for i, s in enumerate(v1_samples, 1):
-        print(f"[{i}]\n{s}\n")
-
-    print("\n--- Sample Generated Queries (v2 Schema-Conditioned) ---")
-    v2_samples = generator.generate_corpus(num_samples=2, include_schema_prefix=True)
-    for i, s in enumerate(v2_samples, 1):
-        print(f"[{i}]\n{s}\n")

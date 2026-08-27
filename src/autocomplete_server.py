@@ -1,3 +1,8 @@
+"""
+High-Performance Local Autocomplete Daemon for SQL SLM (stdio JSON-RPC).
+Communicates with VS Code extension via stdin/stdout stream.
+"""
+
 import sys
 import json
 import time
@@ -12,8 +17,7 @@ if src_dir not in sys.path:
 from model import AutoModel
 from tokenizer import SQLTokenizer
 from schema_engine import DBSchema
-from v1.autocomplete_v1 import complete_v1
-from v2.autocomplete_v2 import complete_v2
+from generator import SQLGenerator
 
 
 class SQLAutocompleteServer:
@@ -41,6 +45,8 @@ class SQLAutocompleteServer:
             return None
         for pt in checkpoints_dir.glob("**/sql_slm_best.pt"):
             return pt
+        for pt in checkpoints_dir.glob("**/*.pt"):
+            return pt
         return None
 
     def load_model(self, checkpoint_path: str):
@@ -61,28 +67,22 @@ class SQLAutocompleteServer:
             return {"error": "Model not loaded", "completion": ""}
 
         t0 = time.time()
-        if self.version == 2:
-            completion = complete_v2(
-                model=self.model,
-                tokenizer=self.tokenizer,
-                prompt=prompt,
-                schema=self.schema,
-                db_path=self.db_path,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                device=self.device,
-            )
-        else:
-            completion = complete_v1(
-                model=self.model,
-                tokenizer=self.tokenizer,
-                prompt=prompt,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_k=top_k,
-                device=self.device,
-            )
+        schema_context = self.schema.to_schema_string() if (self.schema and hasattr(self.schema, "to_schema_string")) else None
+
+        completion = SQLGenerator.generate(
+            model=self.model,
+            tokenizer=self.tokenizer,
+            device=self.device,
+            prompt=prompt,
+            schema_context=schema_context,
+            max_new_tokens=max_tokens,
+            temperature=temperature,
+            top_k=top_k,
+            use_kv_cache=True,
+            auto_decanonicalize=True,
+            verbose=False,
+        )
+
         latency_ms = (time.time() - t0) * 1000.0
         return {
             "completion": completion,
@@ -132,4 +132,3 @@ class SQLAutocompleteServer:
 if __name__ == "__main__":
     server = SQLAutocompleteServer()
     server.run_stdio_loop()
-

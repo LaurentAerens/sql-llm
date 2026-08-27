@@ -229,19 +229,63 @@ class SQLTokenizer:
             return self.tokens_info[token_id]
         return TokenInfo(id=token_id, text="", paren_delta=0, case_delta=0)
 
-    def compute_depth_sequences(self, token_ids: List[int]) -> List[int]:
+    def compute_depth_sequences(self, token_ids: List[int], max_depth: int = 32) -> List[int]:
         """Calculates running composite structural depth (parentheses + CASE..END blocks)."""
         depths = []
         current_depth = 0
         for tid in token_ids:
-            depths.append(current_depth)
+            clamped = min(max(0, current_depth), max_depth - 1)
+            depths.append(clamped)
             info = self.get_token_info(tid)
             current_depth = max(0, current_depth + info.paren_delta + info.case_delta)
         return depths
 
+    def is_balanced(self, code: str) -> bool:
+        """
+        Validates whether parentheses `()` and `CASE ... END` blocks in the SQL code
+        are fully balanced without underflow or mismatch.
+        """
+        stack: List[str] = []
+        # Tokenize roughly for parens and CASE/END words
+        words_and_parens = re.findall(r"\(|\)|\bCASE\b|\bEND\b", code, flags=re.IGNORECASE)
+        for tok in words_and_parens:
+            tok_upper = tok.upper()
+            if tok == "(":
+                stack.append("(")
+            elif tok == ")":
+                if not stack or stack[-1] != "(":
+                    return False
+                stack.pop()
+            elif tok_upper == "CASE":
+                stack.append("CASE")
+            elif tok_upper == "END":
+                if not stack or stack[-1] != "CASE":
+                    return False
+                stack.pop()
+        return len(stack) == 0
+
+    def get_unclosed_delimiters(self, code: str) -> List[str]:
+        """Returns stack of unclosed opening delimiters ('(' or 'CASE')."""
+        stack: List[str] = []
+        words_and_parens = re.findall(r"\(|\)|\bCASE\b|\bEND\b", code, flags=re.IGNORECASE)
+        for tok in words_and_parens:
+            tok_upper = tok.upper()
+            if tok == "(":
+                stack.append("(")
+            elif tok == ")":
+                if stack and stack[-1] == "(":
+                    stack.pop()
+            elif tok_upper == "CASE":
+                stack.append("CASE")
+            elif tok_upper == "END":
+                if stack and stack[-1] == "CASE":
+                    stack.pop()
+        return stack
+
     # -------------------------------------------------------------------------
     # Canonicalization & De-canonicalization Pipeline
     # -------------------------------------------------------------------------
+
 
     def canonicalize(
         self,

@@ -1,4 +1,11 @@
+"""
+Architecture Version 1: Baseline Causal Transformer with Slot-Anonymized Identifiers for SQL.
+Standard autoregressive sequence modeling with RMSNorm, SwiGLU, RoPE, and QK-Norm.
+"""
+
 import math
+import sys
+from pathlib import Path
 import warnings
 from dataclasses import dataclass
 from typing import Optional, Tuple, List
@@ -10,20 +17,14 @@ import torch.nn.functional as F
 warnings.filterwarnings("ignore", message=".*flash attention.*")
 warnings.filterwarnings("ignore", message=".*scaled_dot_product_attention.*")
 
-@dataclass
-class SQL_SLMConfig_v1:
-    vocab_size: int = 320
-    max_seq_len: int = 1024
-    n_layer: int = 4
-    n_head: int = 4
-    n_embd: int = 64
-    max_depth: int = 32
-    dropout: float = 0.0
-    version: int = 1
-    use_depth_node: bool = True
-    use_rope: bool = True
-    use_swiglu: bool = True
-    use_qk_norm: bool = True
+src_dir = str(Path(__file__).resolve().parent.parent)
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+
+from config import SQL_SLMConfig_v1, SQLModelConfig
+
+# Backward compatibility alias
+SQL_SLMConfig = SQL_SLMConfig_v1
 
 
 class RMSNorm(nn.Module):
@@ -60,34 +61,38 @@ def apply_rotary_pos_emb(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, si
     d = q.shape[-1]
     q1, q2 = q[..., : d // 2], q[..., d // 2 :]
     k1, k2 = k[..., : d // 2], k[..., d // 2 :]
-
-    rotated_q = torch.cat([-q2, q1], dim=-1)
-    rotated_k = torch.cat([-k2, k1], dim=-1)
-
+    rotated_q = torch.cat((-q2, q1), dim=-1)
+    rotated_k = torch.cat((-k2, k1), dim=-1)
     q_out = (q * cos) + (rotated_q * sin)
     k_out = (k * cos) + (rotated_k * sin)
     return q_out, k_out
 
 
 class RotaryEmbedding(nn.Module):
+    """Rotary Position Embedding (RoPE)."""
+
     def __init__(self, dim: int, max_seq_len: int = 2048, base: float = 10000.0):
         super().__init__()
         self.dim = dim
         self.max_seq_len = max_seq_len
+        self.base = base
         inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2).float() / dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
+        self._build_cache(max_seq_len)
 
-        t = torch.arange(max_seq_len, dtype=torch.float32)
+    def _build_cache(self, seq_len: int):
+        t = torch.arange(seq_len, dtype=torch.float32, device=self.inv_freq.device)
         freqs = torch.outer(t, self.inv_freq)
         emb = torch.cat((freqs, freqs), dim=-1)
-        self.register_buffer("cos_cached", emb.cos()[None, None, :, :], persistent=False)
-        self.register_buffer("sin_cached", emb.sin()[None, None, :, :], persistent=False)
+        self.register_buffer("cos_cached", emb.cos(), persistent=False)
+        self.register_buffer("sin_cached", emb.sin(), persistent=False)
 
-    def forward(self, seq_len: int, offset: int = 0):
-        return (
-            self.cos_cached[:, :, offset : offset + seq_len, :],
-            self.sin_cached[:, :, offset : offset + seq_len, :],
-        )
+    def forward(self, x: torch.Tensor, seq_len: int, offset: int = 0) -> Tuple[torch.Tensor, torch.Tensor]:
+        if seq_len + offset > self.cos_cached.size(0):
+            self._build_cache(seq_len + offset + 256)
+        cos = self.cos_cached[offset : offset + seq_len, :].unsqueeze(0).unsqueeze(0)
+        sin = self.sin_cached[offset : offset + seq_len, :].unsqueeze(0).unsqueeze(0)
+        return cos, sin
 
 
 class CausalSelfAttention_v1(nn.Module):
@@ -124,31 +129,36 @@ class CausalSelfAttention_v1(nn.Module):
         q = self.q_norm(q)
         k = self.k_norm(k)
 
-        past_len = kv_cache[0].shape[2] if kv_cache is not None else 0
-        cos, sin = self.rope(T, offset=past_len)
-        cos, sin = cos.to(q.device), sin.to(q.device)
+        past_len = kv_cache[0].size(2) if kv_cache is not None else 0
+        cos, sin = self.rope(v, seq_len=T, offset=past_len)
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
         if kv_cache is not None:
-            k = torch.cat([kv_cache[0], k], dim=2)
-            v = torch.cat([kv_cache[1], v], dim=2)
+            k = torch.cat((kv_cache[0], k), dim=2)
+            v = torch.cat((kv_cache[1], v), dim=2)
 
-        new_kv_cache = (k, v) if use_cache else None
+        next_cache = (k, v) if use_cache else None
 
-        att = F.scaled_dot_product_attention(
-            q, k, v, is_causal=(T > 1 and kv_cache is None)
+        is_causal = (kv_cache is None) and (T > 1)
+        y = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=None,
+            dropout_p=self.config.dropout if self.training else 0.0,
+            is_causal=is_causal,
         )
-        att = att.transpose(1, 2).contiguous().view(B, T, C)
-        return self.out_proj(att), new_kv_cache
+
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        return self.out_proj(y), next_cache
 
 
 class TransformerBlock_v1(nn.Module):
     def __init__(self, config: SQL_SLMConfig_v1):
         super().__init__()
-        self.norm1 = RMSNorm(config.n_embd)
+        self.ln_1 = RMSNorm(config.n_embd)
         self.attn = CausalSelfAttention_v1(config)
-        self.norm2 = RMSNorm(config.n_embd)
-        self.ffn = SwiGLU(config.n_embd)
+        self.ln_2 = RMSNorm(config.n_embd)
+        self.mlp = SwiGLU(config.n_embd)
+        self.drop = nn.Dropout(config.dropout)
 
     def forward(
         self,
@@ -156,17 +166,16 @@ class TransformerBlock_v1(nn.Module):
         kv_cache: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
     ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
-        norm_x = self.norm1(x)
-        attn_out, new_cache = self.attn(norm_x, kv_cache=kv_cache, use_cache=use_cache)
-        x = x + attn_out
-        x = x + self.ffn(self.norm2(x))
-        return x, new_cache
+        attn_out, next_cache = self.attn(self.ln_1(x), kv_cache=kv_cache, use_cache=use_cache)
+        x = x + self.drop(attn_out)
+        x = x + self.drop(self.mlp(self.ln_2(x)))
+        return x, next_cache
 
 
 class SQL_SLM_v1(nn.Module):
     """
-    Architecture Version 1: Pure Causal Transformer for SQL Autocompletion.
-    Trained on canonicalized slot tokens (<T1>, <A1>, <T1_C1>) with structural depth conditioning.
+    Architecture Version 1: Baseline Causal Transformer for SQL SLM.
+    Uses Pre-RMSNorm, SwiGLU FFN, Rotary Position Embeddings (RoPE), QK-Norm, and Depth Embeddings.
     """
 
     def __init__(self, config: SQL_SLMConfig_v1):
@@ -204,6 +213,7 @@ class SQL_SLM_v1(nn.Module):
         self,
         token_ids: torch.Tensor,
         depth_ids: Optional[torch.Tensor] = None,
+        segment_ids: Optional[torch.Tensor] = None,
         kv_caches: Optional[List[Tuple[torch.Tensor, torch.Tensor]]] = None,
         use_cache: bool = False,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor], Optional[List[Tuple[torch.Tensor, torch.Tensor]]]]:
@@ -226,4 +236,3 @@ class SQL_SLM_v1(nn.Module):
         depth_logits = self.depth_head(x)
 
         return logits, depth_logits, new_caches
-

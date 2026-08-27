@@ -271,6 +271,11 @@ class DBSchema:
         schema_tokens.append("[/SCHEMA]\n")
         return " ".join(schema_tokens), sym_tab
 
+    def to_schema_string(self) -> str:
+        """Returns the canonical [SCHEMA] ... [/SCHEMA] string representation."""
+        s, _ = self.to_canonical_tokens()
+        return s
+
 
 if __name__ == "__main__":
     ddl_example = """

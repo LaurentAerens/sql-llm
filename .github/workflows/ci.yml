@@ -1,45 +1,35 @@
-name: CI
+name: SQL SLM Continuous Integration
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, master ]
 
 jobs:
   test:
+    name: Test Suite (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12"]
 
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout Code
+        uses: actions/checkout@v4
 
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
 
-    - name: Test Tokenizer & Canonicalizer
-      run: |
-        python src/tokenizer.py
-
-    - name: Test Schema Engine
-      run: |
-        python src/schema_engine.py
-
-    - name: Test Synthetic Generator
-      run: |
-        python src/synthetic_generator.py
-
-    - name: Test Training Pipeline (Smoke Test)
-      run: |
-        python src/train.py --version 1 --model_preset tiny --epochs 1 --exp_name ci-test-v1
-        python src/train.py --version 2 --model_preset tiny --epochs 1 --exp_name ci-test-v2
-
+      - name: Run Test Suite
+        run: |
+          python -m unittest discover -s tests -v

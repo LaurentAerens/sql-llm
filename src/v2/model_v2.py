@@ -1,4 +1,11 @@
+"""
+Architecture Version 2: Schema-Conditioned Transformer for SQL.
+Dual-stream sequence modeling with segment embeddings (schema vs query stream), RMSNorm, SwiGLU, RoPE, and QK-Norm.
+"""
+
 import math
+import sys
+from pathlib import Path
 import warnings
 from dataclasses import dataclass
 from typing import Optional, Tuple, List
@@ -10,23 +17,15 @@ import torch.nn.functional as F
 warnings.filterwarnings("ignore", message=".*flash attention.*")
 warnings.filterwarnings("ignore", message=".*scaled_dot_product_attention.*")
 
+src_dir = str(Path(__file__).resolve().parent.parent)
+if src_dir not in sys.path:
+    sys.path.insert(0, src_dir)
+
+from config import SQL_SLMConfig_v2, SQLModelConfig
 from v1.model_v1 import RMSNorm, SwiGLU, RotaryEmbedding, apply_rotary_pos_emb
 
-@dataclass
-class SQL_SLMConfig_v2:
-    vocab_size: int = 320
-    max_seq_len: int = 1024
-    n_layer: int = 4
-    n_head: int = 4
-    n_embd: int = 64
-    max_depth: int = 32
-    dropout: float = 0.0
-    version: int = 2
-    use_depth_node: bool = True
-    use_rope: bool = True
-    use_swiglu: bool = True
-    use_qk_norm: bool = True
-    use_segment_emb: bool = True
+# Backward compatibility alias
+SQL_SLMConfig = SQL_SLMConfig_v2
 
 
 class CausalSelfAttention_v2(nn.Module):
@@ -63,31 +62,36 @@ class CausalSelfAttention_v2(nn.Module):
         q = self.q_norm(q)
         k = self.k_norm(k)
 
-        past_len = kv_cache[0].shape[2] if kv_cache is not None else 0
-        cos, sin = self.rope(T, offset=past_len)
-        cos, sin = cos.to(q.device), sin.to(q.device)
+        past_len = kv_cache[0].size(2) if kv_cache is not None else 0
+        cos, sin = self.rope(v, seq_len=T, offset=past_len)
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
         if kv_cache is not None:
-            k = torch.cat([kv_cache[0], k], dim=2)
-            v = torch.cat([kv_cache[1], v], dim=2)
+            k = torch.cat((kv_cache[0], k), dim=2)
+            v = torch.cat((kv_cache[1], v), dim=2)
 
-        new_kv_cache = (k, v) if use_cache else None
+        next_cache = (k, v) if use_cache else None
 
-        att = F.scaled_dot_product_attention(
-            q, k, v, is_causal=(T > 1 and kv_cache is None)
+        is_causal = (kv_cache is None) and (T > 1)
+        y = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=None,
+            dropout_p=self.config.dropout if self.training else 0.0,
+            is_causal=is_causal,
         )
-        att = att.transpose(1, 2).contiguous().view(B, T, C)
-        return self.out_proj(att), new_kv_cache
+
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        return self.out_proj(y), next_cache
 
 
 class TransformerBlock_v2(nn.Module):
     def __init__(self, config: SQL_SLMConfig_v2):
         super().__init__()
-        self.norm1 = RMSNorm(config.n_embd)
+        self.ln_1 = RMSNorm(config.n_embd)
         self.attn = CausalSelfAttention_v2(config)
-        self.norm2 = RMSNorm(config.n_embd)
-        self.ffn = SwiGLU(config.n_embd)
+        self.ln_2 = RMSNorm(config.n_embd)
+        self.mlp = SwiGLU(config.n_embd)
+        self.drop = nn.Dropout(config.dropout)
 
     def forward(
         self,
@@ -95,17 +99,16 @@ class TransformerBlock_v2(nn.Module):
         kv_cache: Optional[Tuple[torch.Tensor, torch.Tensor]] = None,
         use_cache: bool = False,
     ) -> Tuple[torch.Tensor, Optional[Tuple[torch.Tensor, torch.Tensor]]]:
-        norm_x = self.norm1(x)
-        attn_out, new_cache = self.attn(norm_x, kv_cache=kv_cache, use_cache=use_cache)
-        x = x + attn_out
-        x = x + self.ffn(self.norm2(x))
-        return x, new_cache
+        attn_out, next_cache = self.attn(self.ln_1(x), kv_cache=kv_cache, use_cache=use_cache)
+        x = x + self.drop(attn_out)
+        x = x + self.drop(self.mlp(self.ln_2(x)))
+        return x, next_cache
 
 
 class SQL_SLM_v2(nn.Module):
     """
-    Architecture Version 2: Schema-Conditioned Transformer for SQL Autocompletion.
-    Conditioned on active database schema (tables, columns, foreign keys) and structural depths.
+    Architecture Version 2: Schema-Conditioned Transformer for SQL SLM.
+    Dual-stream architecture conditioned on database schema segment embeddings (0: schema, 1: query).
     """
 
     def __init__(self, config: SQL_SLMConfig_v2):
@@ -115,8 +118,7 @@ class SQL_SLM_v2(nn.Module):
 
         self.tok_emb = nn.Embedding(config.vocab_size, config.n_embd)
         self.depth_emb = nn.Embedding(config.max_depth, config.n_embd) if config.use_depth_node else None
-        # Segment 0: Schema Context Prefix | Segment 1: SQL Query Stream
-        self.segment_emb = nn.Embedding(2, config.n_embd) if config.use_segment_emb else None
+        self.segment_emb = nn.Embedding(config.n_segments, config.n_embd) if config.use_segment_emb else None
 
         self.blocks = nn.ModuleList([
             TransformerBlock_v2(config) for _ in range(config.n_layer)
@@ -157,7 +159,7 @@ class SQL_SLM_v2(nn.Module):
             x = x + self.depth_emb(depth_clamped)
 
         if self.config.use_segment_emb and segment_ids is not None and self.segment_emb is not None:
-            seg_clamped = torch.clamp(segment_ids, 0, 1)
+            seg_clamped = torch.clamp(segment_ids, 0, self.config.n_segments - 1)
             x = x + self.segment_emb(seg_clamped)
 
         new_caches = [] if use_cache else None
@@ -172,4 +174,3 @@ class SQL_SLM_v2(nn.Module):
         depth_logits = self.depth_head(x)
 
         return logits, depth_logits, new_caches
-
